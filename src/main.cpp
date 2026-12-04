@@ -1383,8 +1383,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         if (ShellExecuteExW(&sei)) return 0;
     }
     g_root = ExeDir();
-
     g_pid = FindSkyPid();
+    {
+        std::wstring exePath = GetProcessPath(g_pid);
+        if (!exePath.empty()) {
+            size_t sep = exePath.find_last_of(L"\\/");
+            if (sep != std::wstring::npos) {
+                std::wstring cfg = exePath.substr(0, sep) + L"\\ThatSkyChatConfig";
+                CreateDirectoryW(cfg.c_str(), nullptr);
+                g_root = cfg;
+            }
+        }
+    }
     if (!g_pid) {
         MessageBoxW(nullptr, L"未找到 Sky.exe，请先启动游戏", L"Sky 聊天记录", MB_ICONWARNING);
         return 0;
