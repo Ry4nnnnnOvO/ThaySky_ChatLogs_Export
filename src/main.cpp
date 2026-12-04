@@ -249,6 +249,7 @@ static std::wstring g_status = L"就绪";
 static std::unordered_map<std::wstring, std::wstring> g_nameMap;
 static std::vector<std::wstring> g_knownSenders;
 static std::mutex g_knownMtx;
+static std::wstring g_selfUuid;
 
 static void RememberSender(const std::wstring& uuid) {
     if (uuid.size() < 8) return;
@@ -374,11 +375,91 @@ static void LoadHistory() {
     g_scrollY = 999999;
 }
 
+
+// ---------------- self account detection ----------------
+static std::wstring GetProcessPath(DWORD pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return L"";
+    wchar_t buf[MAX_PATH] = { 0 };
+    DWORD sz = MAX_PATH;
+    BOOL ok = QueryFullProcessImageNameW(h, 0, buf, &sz);
+    CloseHandle(h);
+    return ok ? std::wstring(buf) : L"";
+}
+
+static std::wstring ExtractUuidAfter(const std::wstring& text, const std::wstring& marker) {
+    size_t pos = text.find(marker);
+    if (pos == std::wstring::npos) return L"";
+    size_t i = pos + marker.size();
+    // skip separators / whitespace / null-ish chars
+    while (i < text.size() && (text[i] == L' ' || text[i] == L'\t' || text[i] == L'\r' ||
+                               text[i] == L'\n' || text[i] == L'=' || text[i] == L':' ||
+                               text[i] == L'"' || text[i] == 0)) i++;
+    if (i + 36 > text.size()) return L"";
+    std::wstring cand = text.substr(i, 36);
+    for (int k = 0; k < 36; k++) {
+        wchar_t c = cand[k];
+        if (k == 8 || k == 13 || k == 18 || k == 23) {
+            if (c != L'-') return L"";
+        } else {
+            bool hex = (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F');
+            if (!hex) return L"";
+        }
+    }
+    return cand;
+}
+
+static std::wstring ReadSelfUuidFromPrefs(const std::wstring& exePath) {
+    size_t p = exePath.find_last_of(L"\\/");
+    if (p == std::wstring::npos) return L"";
+    std::wstring dir = exePath.substr(0, p);
+    std::wstring pref = dir + L"\\data\\ThatGameCompany\\com.netease.sky\\preferences.sav";
+
+    FILE* fp = _wfopen(pref.c_str(), L"rb");
+    if (!fp) return L"";
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    std::string raw;
+    if (sz > 0) { raw.resize(sz); fread(&raw[0], 1, sz, fp); }
+    fclose(fp);
+    if (raw.empty()) return L"";
+
+    int wl = MultiByteToWideChar(CP_UTF8, 0, raw.c_str(), (int)raw.size(), nullptr, 0);
+    std::wstring w(wl, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, raw.c_str(), (int)raw.size(), &w[0], wl);
+
+    std::wstring id = ExtractUuidAfter(w, L"user_id_preference");
+    if (!id.empty()) return id;
+
+    // fallback: any uuid-shaped token inside the file
+    for (size_t i = 0; i + 36 <= w.size(); i++) {
+        std::wstring cand = w.substr(i, 36);
+        bool ok = true;
+        for (int k = 0; k < 36; k++) {
+            wchar_t c = cand[k];
+            if (k == 8 || k == 13 || k == 18 || k == 23) { if (c != L'-') { ok = false; break; } }
+            else {
+                bool hex = (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F');
+                if (!hex) { ok = false; break; }
+            }
+        }
+        if (ok) return cand;
+    }
+    return L"";
+}
+
+static std::wstring LowerKey(const std::wstring& s) {
+    std::wstring k = s;
+    if (k.size() >= 8) k = k.substr(0, 8);
+    for (auto& c : k) c = (wchar_t)towlower(c);
+    return k;
+}
+
 static std::wstring DisplaySender(const std::wstring& sid) {
     if (sid.empty()) return L"?";
-    std::wstring key = sid;
-    if (key.size() >= 8) key = key.substr(0, 8);
-    for (auto& c : key) c = (wchar_t)towlower(c);
+    if (!g_selfUuid.empty() && LowerKey(sid) == LowerKey(g_selfUuid)) return L"自己";
+    std::wstring key = LowerKey(sid);
     auto it = g_nameMap.find(key);
     if (it != g_nameMap.end()) return it->second;
     return sid;
@@ -1315,6 +1396,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         return 0;
     }
     LoadMap();
+    {
+        std::wstring exePath = GetProcessPath(g_pid);
+        if (!exePath.empty()) g_selfUuid = ReadSelfUuidFromPrefs(exePath);
+    }
     g_autoStop = true;
     g_status = L"未开始";
 
