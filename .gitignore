@@ -1,0 +1,23 @@
+# build output
+*.exe
+*.o
+*.obj
+*.res
+
+# runtime data
+chat.txt
+chat_*.txt
+debug.log
+seen*.txt
+
+# user config
+senders.txt
+
+# IDE
+.vs/
+.vscode/
+*.user
+
+# toolchain (download separately)
+toolchain/
+_toolchain/
